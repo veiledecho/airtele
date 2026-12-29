@@ -59,6 +59,62 @@ receive it into `Downloads/AirTele`. To send a PC image, copy it as an image
 (`wl-copy --type image/png < photo.png` on Wayland), make the open-palm → fist
 gesture on the PC, then use fist → open-palm on the phone.
 
+## Windows PC + Android phone
+
+The Windows side currently runs the shared **command-line transfer engine**;
+the camera/gesture dashboard is Linux-only. Use native Windows rather than WSL
+for transfers: Windows can access its webcam/files directly, while WSL2's
+default NAT networking can block LAN UDP discovery and its webcam access is
+limited.
+
+1. Install Python 3.11 or 3.12 from python.org and select **Add python.exe to
+   PATH**. In PowerShell, clone and install the Windows engine:
+
+   ```powershell
+   git clone https://github.com/veiledecho/airtele.git
+   cd airtele
+   py -3.11 -m venv .venv
+   .\.venv\Scripts\Activate.ps1
+   python -m pip install --upgrade pip
+   python -m pip install -e ".\desktop-core[vision]"
+   ```
+
+2. Connect the phone and PC to the same trusted Wi-Fi. In Windows Defender
+   Firewall, allow Python on **Private networks only** if Windows prompts.
+   The protocol uses UDP port `54321` for discovery and a dynamically chosen
+   TCP port for transfers. Android's local HTTP connection is authenticated
+   with the PIN but not encrypted; do not use an untrusted/public Wi-Fi.
+
+3. Install `AirTele-debug.apk` on Android, open AirTele, enter a shared PIN of
+   at least six characters, and tap **Start listening** to grant camera and
+   notification access. To send a phone image, share it from Gallery to
+   AirTele. On Windows, run `airtele peers --listen-for 5`, then use the
+   announced `host` and `port` in:
+
+   ```powershell
+   airtele drop 192.168.1.25 54322 --pin "your-shared-pin" --destination "$HOME\Downloads\AirTele"
+   ```
+
+   Replace the example address and port with those shown by peer discovery.
+   Windows does not run the camera gesture UI, so this command performs the
+   receiving drop directly.
+
+4. To send a PC image to the phone, keep AirTele listening on the phone and
+   run this in PowerShell, using the same PIN:
+
+   ```powershell
+   airtele listen "$HOME\Pictures\photo.jpg" --pin "your-shared-pin"
+   ```
+
+   Keep that terminal open. Make the fist → open-palm drop gesture on the
+   phone; the image is saved to `Download/AirTele`. Press Ctrl+C in PowerShell
+   when finished.
+
+You can run `airtele peers --listen-for 5` to check LAN discovery at either
+end. WSL is suitable for development or core tests, but use native Windows for
+this phone-to-PC flow. WSLg is not a supported replacement for the Windows
+camera client.
+
 ## Pairing and LAN behavior
 
 The desktop pairing PIN is stored in
