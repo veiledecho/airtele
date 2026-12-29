@@ -16,6 +16,7 @@ import android.os.IBinder
 import android.os.SystemClock
 import android.provider.MediaStore
 import android.util.Log
+import android.webkit.MimeTypeMap
 import androidx.camera.core.CameraSelector
 import androidx.camera.core.ImageAnalysis
 import androidx.camera.core.ImageProxy
@@ -36,7 +37,9 @@ import kotlin.math.sqrt
 class GestureService : LifecycleService() {
     companion object {
         const val ACTION_START = "io.github.veiledecho.airtele.START"
+        const val ACTION_STAGE_FILE = "io.github.veiledecho.airtele.STAGE_FILE"
         const val EXTRA_PIN = "pairing_pin"
+        const val EXTRA_STAGE_PATH = "staged_file_path"
         private const val CHANNEL_ID = "airtele_listener"
         private const val NOTIFICATION_ID = 1431
         @Volatile var isRunning: Boolean = false
@@ -53,10 +56,22 @@ class GestureService : LifecycleService() {
     private var candidateSince = 0L
     private var holding = false
     private var transferInProgress = false
+    @Volatile private var explicitStagedFile: File? = null
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
         super.onStartCommand(intent, flags, startId)
-        if (intent?.action == ACTION_START && !isRunning) {
+        if (intent?.action == ACTION_STAGE_FILE && isRunning) {
+            val path = intent.getStringExtra(EXTRA_STAGE_PATH)
+            if (path != null) {
+                val file = File(path)
+                runCatching { lanClient?.stage(file) }
+                    .onSuccess {
+                        explicitStagedFile = file
+                        setStatus("Staged ${file.name} — ready to drop")
+                    }
+                    .onFailure { setStatus("Could not stage image: ${it.message}") }
+            }
+        } else if (intent?.action == ACTION_START && !isRunning) {
             val pin = intent.getStringExtra(EXTRA_PIN).orEmpty()
             if (pin.length < 6 || ContextCompat.checkSelfPermission(this, Manifest.permission.CAMERA)
                 != PackageManager.PERMISSION_GRANTED
@@ -68,6 +83,12 @@ class GestureService : LifecycleService() {
             isRunning = true
             analyzerExecutor = Executors.newSingleThreadExecutor()
             lanClient = LanClient(this, pin, ::setStatus)
+            intent.getStringExtra(EXTRA_STAGE_PATH)?.let { path ->
+                val file = File(path)
+                runCatching { lanClient?.stage(file) }
+                    .onSuccess { explicitStagedFile = file }
+                    .onFailure { setStatus("Could not stage shared file: ${it.message}") }
+            }
             Thread({ runCatching { lanClient?.startServer() }.onFailure { setStatus("LAN server: ${it.message}") } }, "airtele-lan").start()
             startCamera()
         }
@@ -186,26 +207,85 @@ class GestureService : LifecycleService() {
     }
 
     private fun stageClipboard() {
-        try {
-            val clipboard = getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
-            val item = clipboard.primaryClip?.getItemAt(0)
-            val text = item?.coerceToText(this)?.toString()
-            if (text.isNullOrBlank()) {
-                setStatus("Grab detected; clipboard has no text to stage")
-                return
+        Thread({
+            try {
+                explicitStagedFile?.takeIf { it.isFile }?.let { shared ->
+                    lanClient?.stage(shared)
+                    setStatus("Staged ${shared.name} — ready to drop")
+                    return@Thread
+                }
+                val clipboard = getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
+                val item = clipboard.primaryClip?.getItemAt(0)
+                val uri = item?.uri
+                if (uri != null && isImageUri(uri)) {
+                    val image = copyUriToCache(uri)
+                    lanClient?.stage(image)
+                    setStatus("Grabbed ${image.name} — ready to drop")
+                    return@Thread
+                }
+                val text = item?.coerceToText(this)?.toString()
+                if (text.isNullOrBlank()) {
+                    setStatus("Grab detected; share an image or copy text to stage it")
+                    return@Thread
+                }
+                val file = File(cacheDir, "clipboard.txt").apply { writeText(text) }
+                lanClient?.stage(file)
+                setStatus("Grabbed clipboard text — ready to drop")
+            } catch (error: Exception) {
+                setStatus("Could not stage clipboard: ${error.message}")
             }
-            val file = File(cacheDir, "clipboard.txt").apply { writeText(text) }
-            lanClient?.stage(file)
-            setStatus("Grabbed clipboard text — ready to drop")
-        } catch (error: Exception) {
-            setStatus("Could not stage clipboard: ${error.message}")
+        }, "airtele-stage").start()
+    }
+
+    private fun isImageUri(uri: android.net.Uri): Boolean {
+        val mime = contentResolver.getType(uri)
+        if (mime?.startsWith("image/") == true) return true
+        val extension = uri.lastPathSegment?.substringAfterLast('.', "")?.lowercase().orEmpty()
+        return MimeTypeMap.getSingleton().getMimeTypeFromExtension(extension)
+            ?.startsWith("image/") == true
+    }
+
+    private fun copyUriToCache(uri: android.net.Uri): File {
+        val mime = contentResolver.getType(uri).orEmpty()
+        val displayName = contentResolver.query(
+            uri, arrayOf(android.provider.OpenableColumns.DISPLAY_NAME), null, null, null
+        )?.use { cursor ->
+            if (cursor.moveToFirst()) cursor.getString(0) else null
+        } ?: "clipboard-image"
+        val safeName = File(displayName).name
+            .replace(Regex("[^A-Za-z0-9._ -]"), "_")
+            .take(100)
+            .ifBlank { "clipboard-image" }
+        val extension = MimeTypeMap.getSingleton().getExtensionFromMimeType(mime)
+        val namedFile = if (!safeName.contains('.') && extension != null) {
+            "$safeName.$extension"
+        } else {
+            safeName
         }
+        val directory = File(cacheDir, "staged-images").apply { mkdirs() }
+        val target = File(directory, "${System.currentTimeMillis()}-$namedFile")
+        val input = contentResolver.openInputStream(uri) ?: error("Image URI is not readable")
+        input.use { source -> target.outputStream().use(source::copyTo) }
+        require(
+            target.isFile && target.length() > 0L &&
+                (mime.startsWith("image/") ||
+                    MimeTypeMap.getSingleton().getMimeTypeFromExtension(
+                        target.extension.lowercase()
+                    )?.startsWith("image/") == true)
+        ) {
+            "Image content is empty or invalid"
+        }
+        return target
     }
 
     private fun saveToDownloads(file: File) {
         val values = ContentValues().apply {
             put(MediaStore.Downloads.DISPLAY_NAME, file.name)
-            put(MediaStore.Downloads.MIME_TYPE, "application/octet-stream")
+            put(
+                MediaStore.Downloads.MIME_TYPE,
+                java.net.URLConnection.guessContentTypeFromName(file.name)
+                    ?: "application/octet-stream",
+            )
             put(MediaStore.Downloads.RELATIVE_PATH, "Download/AirTele")
         }
         val uri = contentResolver.insert(MediaStore.Downloads.EXTERNAL_CONTENT_URI, values)

@@ -6,6 +6,7 @@ import hashlib
 import hmac
 import http.server
 import json
+import mimetypes
 import os
 import secrets
 import socket
@@ -134,7 +135,8 @@ class AirTeleServer:
                         return
                     filename = quote(staged.name, safe="")
                     self.send_response(200)
-                    self.send_header("Content-Type", "application/octet-stream")
+                    content_type = mimetypes.guess_type(staged.name)[0] or "application/octet-stream"
+                    self.send_header("Content-Type", content_type)
                     self.send_header("Content-Disposition", f"attachment; filename*=UTF-8''{filename}")
                     self.send_header("Content-Length", str(staged.stat().st_size))
                     self.send_header("Cache-Control", "no-store")

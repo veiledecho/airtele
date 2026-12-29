@@ -1,6 +1,7 @@
 import tempfile
 import unittest
 from pathlib import Path
+from unittest.mock import patch
 
 from airtele_core.context_grabber import ContextGrabber
 
@@ -28,6 +29,22 @@ class ContextGrabberTests(unittest.TestCase):
             grabber = ClipboardStub("clipboard content", Path(temporary) / "staging")
             staged = grabber.capture()
             self.assertEqual(staged.read_text(encoding="utf-8"), "clipboard content")
+
+    def test_smart_mode_stages_clipboard_image_bytes(self):
+        class ImageClipboard(ContextGrabber):
+            def _clipboard_text(self):
+                return None
+
+            def _run(self, command, *, binary=False):
+                if "--type" in command and "image/png" in command:
+                    return b"\x89PNG\r\n\x1a\nimage"
+                return None
+
+        with tempfile.TemporaryDirectory() as temporary:
+            with patch("airtele_core.context_grabber.shutil.which", return_value="/usr/bin/wl-paste"):
+                staged = ImageClipboard(staging_dir=Path(temporary)).capture()
+            self.assertEqual(staged.name, "clipboard.png")
+            self.assertTrue(staged.read_bytes().startswith(b"\x89PNG"))
 
 
 if __name__ == "__main__":

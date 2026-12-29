@@ -40,12 +40,24 @@ core tests.
 
 ## Android
 
-Open `android-app/` in Android Studio and build with JDK 17 / Android SDK 35.
+Install `android-app/` with Android Studio (JDK 17 / SDK 35), or run
+`scripts/build-android-apk.sh` on a machine with Gradle 8.9+ and the Android SDK
+configured. The script writes `dist/AirTele-debug.apk`. The
+**Build Android APK** GitHub Actions workflow builds the same APK and publishes
+it as a downloadable workflow artifact.
+
 Enter the same pairing PIN configured on the desktop, then enable listening.
 Camera foreground-service and notification permissions are requested at
 runtime. Android can stage clipboard text and can receive files into Downloads. The
-Android starter currently stages text clipboard content; it does not capture
-screenshots or clipboard images.
+Android app can also import an image through Android's Share action or stage
+an image URI copied to the clipboard. Android screenshot capture is not
+implemented.
+
+To send a phone image, use the phone Gallery's **Share → AirTele**, then start
+listening if prompted. On the PC, show a closed fist and open your palm to
+receive it into `Downloads/AirTele`. To send a PC image, copy it as an image
+(`wl-copy --type image/png < photo.png` on Wayland), make the open-palm → fist
+gesture on the PC, then use fist → open-palm on the phone.
 
 ## Pairing and LAN behavior
 

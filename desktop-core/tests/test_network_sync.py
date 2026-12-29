@@ -10,7 +10,7 @@ class NetworkSyncTests(unittest.TestCase):
 
         with tempfile.TemporaryDirectory() as temporary:
             root = Path(temporary)
-            source = root / "source.txt"
+            source = root / "photo.png"
             source.write_text("AirTele payload", encoding="utf-8")
             server = AirTeleServer("correct-horse-42", port=0, discovery_port=0)
             server.stage(source)
@@ -21,6 +21,7 @@ class NetworkSyncTests(unittest.TestCase):
                     request_drop(peer, "incorrect-pin", root / "rejected")
                 saved = request_drop(peer, "correct-horse-42", root / "downloads")
                 self.assertEqual(saved.read_text(encoding="utf-8"), "AirTele payload")
+                self.assertEqual(saved.name, "photo.png")
             finally:
                 server.close()
 

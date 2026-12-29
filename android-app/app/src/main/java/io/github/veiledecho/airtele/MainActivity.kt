@@ -3,8 +3,11 @@ package io.github.veiledecho.airtele
 import android.Manifest
 import android.content.Intent
 import android.content.pm.PackageManager
+import android.net.Uri
 import android.os.Build
 import android.os.Bundle
+import android.provider.OpenableColumns
+import android.webkit.MimeTypeMap
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
 import androidx.activity.result.contract.ActivityResultContracts
@@ -25,10 +28,18 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.unit.dp
 import androidx.core.content.ContextCompat
+import androidx.lifecycle.lifecycleScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+import java.io.File
+import java.util.UUID
 
 class MainActivity : ComponentActivity() {
     private var listening by mutableStateOf(false)
     private var pairingPin by mutableStateOf("")
+    private var shareStatus by mutableStateOf("")
+    private var pendingImagePath: String? = null
     private val permissions = registerForActivityResult(
         ActivityResultContracts.RequestMultiplePermissions()
     ) { results ->
@@ -48,7 +59,7 @@ class MainActivity : ComponentActivity() {
                         verticalArrangement = Arrangement.spacedBy(16.dp),
                     ) {
                         Text("AirTele", style = MaterialTheme.typography.headlineLarge)
-                        Text("Palm → fist stages clipboard text. Fist → palm receives from a paired peer.")
+                        Text("Share an image to AirTele or copy content, then use palm → fist to stage it. Fist → palm receives from a paired peer.")
                         OutlinedTextField(
                             value = pairingPin,
                             onValueChange = {
@@ -70,11 +81,94 @@ class MainActivity : ComponentActivity() {
                             if (listening) "Camera and LAN listener active"
                             else "Listener stopped"
                         )
+                        if (shareStatus.isNotBlank()) Text(shareStatus)
                         Text("Add the AirTele tile in Quick Settings for one-tap control.")
                     }
                 }
             }
         }
+        handleIncomingShare(intent)
+    }
+
+    override fun onNewIntent(intent: Intent) {
+        super.onNewIntent(intent)
+        setIntent(intent)
+        handleIncomingShare(intent)
+    }
+
+    private fun handleIncomingShare(intent: Intent?) {
+        if (intent == null || intent.action != Intent.ACTION_SEND ||
+            intent.type?.startsWith("image/") != true
+        ) return
+        val uri = sharedUri(intent)
+        if (uri == null) {
+            shareStatus = "The shared image did not include a readable file."
+            return
+        }
+        lifecycleScope.launch(Dispatchers.IO) {
+            try {
+                val imageFile = copyImageToCache(uri, intent.type)
+                withContext(Dispatchers.Main) {
+                    if (GestureService.isRunning) {
+                        stageImageOnService(imageFile)
+                        shareStatus = "Staged ${imageFile.name}; ready to drop."
+                    } else {
+                        pendingImagePath = imageFile.absolutePath
+                        shareStatus = "${imageFile.name} is ready. Start listening to stage it."
+                    }
+                }
+            } catch (error: Exception) {
+                withContext(Dispatchers.Main) {
+                    shareStatus = "Could not import image: ${error.message}"
+                }
+            }
+        }
+    }
+
+    private fun sharedUri(intent: Intent): Uri? {
+        intent.clipData?.let { clip ->
+            if (clip.itemCount > 0) clip.getItemAt(0).uri?.let { return it }
+        }
+        @Suppress("DEPRECATION")
+        return if (Build.VERSION.SDK_INT >= 33) {
+            intent.getParcelableExtra(Intent.EXTRA_STREAM, Uri::class.java)
+        } else {
+            intent.getParcelableExtra(Intent.EXTRA_STREAM)
+        }
+    }
+
+    private fun copyImageToCache(uri: Uri, sharedMime: String?): File {
+        val resolver = contentResolver
+        val mime = resolver.getType(uri) ?: sharedMime.orEmpty()
+        require(mime.startsWith("image/")) { "The shared item is not an image" }
+        val displayName = resolver.query(
+            uri, arrayOf(OpenableColumns.DISPLAY_NAME), null, null, null
+        )?.use { cursor ->
+            if (cursor.moveToFirst()) cursor.getString(0) else null
+        } ?: "image"
+        val basename = File(displayName).name
+            .replace(Regex("[^A-Za-z0-9._ -]"), "_")
+            .take(100)
+            .ifBlank { "image" }
+        val extension = MimeTypeMap.getSingleton().getExtensionFromMimeType(mime)
+        val namedFile = if (!basename.contains('.') && extension != null) {
+            "$basename.$extension"
+        } else {
+            basename
+        }
+        val destination = File(cacheDir, "staged-images").apply { mkdirs() }
+        val target = File(destination, "${UUID.randomUUID()}-$namedFile")
+        val input = resolver.openInputStream(uri) ?: error("Image content is not readable")
+        input.use { source -> target.outputStream().use { output -> source.copyTo(output) } }
+        return target
+    }
+
+    private fun stageImageOnService(file: File) {
+        startService(
+            Intent(this, GestureService::class.java)
+                .setAction(GestureService.ACTION_STAGE_FILE)
+                .putExtra(GestureService.EXTRA_STAGE_PATH, file.absolutePath)
+        )
     }
 
     private fun askToStart() {
@@ -94,8 +188,10 @@ class MainActivity : ComponentActivity() {
         val intent = Intent(this, GestureService::class.java)
             .setAction(GestureService.ACTION_START)
             .putExtra(GestureService.EXTRA_PIN, pairingPin)
+        pendingImagePath?.let { intent.putExtra(GestureService.EXTRA_STAGE_PATH, it) }
         ContextCompat.startForegroundService(this, intent)
         listening = true
+        pendingImagePath = null
     }
 
     private fun stopListening() {

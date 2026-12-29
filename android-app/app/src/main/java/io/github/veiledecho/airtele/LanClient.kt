@@ -132,7 +132,7 @@ class LanClient(
         val connection = URL("$base/drop").openConnection() as HttpURLConnection
         connection.requestMethod = "POST"
         connection.connectTimeout = 10000
-        connection.readTimeout = 30000
+        connection.readTimeout = 180000
         connection.setRequestProperty("Authorization", "Bearer $token")
         if (connection.responseCode != 200) error("Peer refused transfer (${connection.responseCode})")
         val disposition = connection.getHeaderField("Content-Disposition").orEmpty()
@@ -223,7 +223,9 @@ class LanClient(
                         sendJson(output, 404, JSONObject().put("error", "nothing is staged"))
                     } else {
                         val filename = URLEncoder.encode(file.name, "UTF-8").replace("+", "%20")
-                        output.write(("HTTP/1.1 200 OK\r\nContent-Type: application/octet-stream\r\nContent-Disposition: attachment; filename*=UTF-8''$filename\r\nContent-Length: ${file.length()}\r\nConnection: close\r\nCache-Control: no-store\r\n\r\n").toByteArray())
+                        val contentType = java.net.URLConnection.guessContentTypeFromName(file.name)
+                            ?: "application/octet-stream"
+                        output.write(("HTTP/1.1 200 OK\r\nContent-Type: $contentType\r\nContent-Disposition: attachment; filename*=UTF-8''$filename\r\nContent-Length: ${file.length()}\r\nConnection: close\r\nCache-Control: no-store\r\n\r\n").toByteArray())
                         file.inputStream().use { it.copyTo(output) }
                         output.flush()
                     }
